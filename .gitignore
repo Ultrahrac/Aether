@@ -1,0 +1,27 @@
+# Build outputs & dependencies
+bin/
+obj/
+publish/
+dist/
+node_modules/
+
+# Legacy Electron prototype (not part of the native WebView2 build)
+main.js
+preload.js
+package.json
+package-lock.json
+renderer/
+
+# Local logs & temp files
+*.log
+_err.txt
+_out.txt
+*.user
+*.suo
+.vs/
+.vscode/
+
+# Personal browser data (never commit)
+aether-data.json
+Profiles/
+*.WebView2/
