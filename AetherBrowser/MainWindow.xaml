@@ -638,6 +638,15 @@
                         <Button Style="{StaticResource MenuRowBtn}" Click="MenuNewTab_Click">
                             <DockPanel><TextBlock DockPanel.Dock="Right" Text="Ctrl+T" Foreground="{StaticResource TextMuted}" FontSize="11" /><TextBlock Text="Nový panel" /></DockPanel>
                         </Button>
+                        <Button Style="{StaticResource MenuRowBtn}" Click="MenuNewWindow_Click">
+                            <DockPanel><TextBlock DockPanel.Dock="Right" Text="Ctrl+N" Foreground="{StaticResource TextMuted}" FontSize="11" /><TextBlock Text="Nové okno" /></DockPanel>
+                        </Button>
+                        <Button Style="{StaticResource MenuRowBtn}" Click="MenuOpenLocalVideo_Click">
+                            <DockPanel><TextBlock DockPanel.Dock="Right" Text="Ctrl+O" Foreground="{StaticResource TextMuted}" FontSize="11" /><TextBlock Text="Otevřít místní video…" /></DockPanel>
+                        </Button>
+                        <Button Style="{StaticResource MenuRowBtn}" Click="MenuTogglePiP_Click">
+                            <DockPanel><TextBlock DockPanel.Dock="Right" Text="Alt+P" Foreground="{StaticResource TextMuted}" FontSize="11" /><TextBlock Text="Obraz v obraze (PiP)" /></DockPanel>
+                        </Button>
                         <Button Style="{StaticResource MenuRowBtn}" Click="MenuToggleBookmarks_Click">
                             <DockPanel><TextBlock DockPanel.Dock="Right" Text="Ctrl+Shift+B" Foreground="{StaticResource TextMuted}" FontSize="11" /><TextBlock x:Name="MenuBookmarksLabel" Text="Skrýt lištu záložek" /></DockPanel>
                         </Button>
@@ -691,6 +700,20 @@
                         <Button Style="{StaticResource MenuRowBtn}" Click="MenuAbout_Click">
                             <TextBlock Text="O prohlížeči Aether" />
                         </Button>
+                    </StackPanel>
+                </Border>
+            </Popup>
+
+            <!-- Tab Drag Tear-Off Ghost Popup -->
+            <Popup x:Name="TabDragGhostPopup" Placement="Absolute" StaysOpen="True" AllowsTransparency="True" IsHitTestVisible="False">
+                <Border CornerRadius="10" Background="#EE0C1324" BorderBrush="{DynamicResource AccentBrush}"
+                        BorderThickness="1.2" Padding="12,7" MaxWidth="260">
+                    <Border.Effect>
+                        <DropShadowEffect Color="#000000" BlurRadius="22" ShadowDepth="6" Opacity="0.7" />
+                    </Border.Effect>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="TabDragGhostBadge" Text="↗" Foreground="{DynamicResource AccentBrush}" FontWeight="Bold" Margin="0,0,7,0" />
+                        <TextBlock x:Name="TabDragGhostText" Text="Otevřít v novém okně" FontSize="12" Foreground="#EEF2FF" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                 </Border>
             </Popup>

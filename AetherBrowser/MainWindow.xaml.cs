@@ -46,11 +46,26 @@ public partial class MainWindow : Window
         "#00E5FF", "#7C5CFF", "#00F5A0", "#FF4FD8", "#FFB020", "#4285F4", "#FF5577"
     };
 
+    private static readonly Dictionary<string, CoreWebView2Environment> _environments = new();
+    private static readonly List<MainWindow> OpenWindows = new();
+    private static string? _mediaPlayerScript;
+
     private AppDataStore _store = new();
     private readonly List<BrowserTab> _tabs = new();
     private readonly Stack<string> _closedTabUrls = new();
-    private readonly Dictionary<string, CoreWebView2Environment> _environments = new();
     private readonly List<DownloadItem> _downloads = new();
+
+    private readonly string? _initialProfileId;
+    private readonly string? _initialUrl;
+    private readonly string? _initialTitle;
+
+    // Tab Drag & Tear-off State
+    private BrowserTab? _draggedTab;
+    private Border? _draggedTabBorder;
+    private Point _tabDragStartScreen;
+    private bool _isTabDragging;
+    private bool _isTearOffActive;
+    private MainWindow? _dockTargetWindow;
 
     private string? _activeTabId;
     private string? _drawerMode;
@@ -64,12 +79,31 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _suggestCts;
     private readonly Dictionary<string, List<string>> _suggestCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HttpClient SuggestHttp = new() { Timeout = TimeSpan.FromSeconds(4) };
+    private static readonly HttpClient DownloadHttp = new() { Timeout = Timeout.InfiniteTimeSpan };
 
-    public MainWindow()
+    public MainWindow() : this(null, null, null) { }
+
+    public MainWindow(string? initialProfileId, string? initialUrl, string? initialTitle = null)
     {
         InitializeComponent();
+        _initialProfileId = initialProfileId;
+        _initialUrl = initialUrl;
+        _initialTitle = initialTitle;
         _assetsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets");
         _store = StorageService.Load();
+        if (!string.IsNullOrWhiteSpace(_initialProfileId) && _store.Profiles.Any(p => p.Id == _initialProfileId))
+        {
+            _store.ActiveProfileId = _initialProfileId;
+        }
+        OpenWindows.Add(this);
+        Closed += (_, _) =>
+        {
+            OpenWindows.Remove(this);
+            foreach (var t in _tabs.ToList())
+            {
+                try { t.View?.Dispose(); } catch { }
+            }
+        };
     }
 
     private async void Window_Loaded(object sender, RoutedEventArgs e)
@@ -80,8 +114,17 @@ public partial class MainWindow : Window
         RenderGoogleApps("");
         RenderProfileSwatches();
         UpdateMaximizeIcon();
-        await CreateTabAsync(NewTabUrl, true);
-        _ = AutoDetectGoogleProfileOnStartupAsync();
+        var startUrl = string.IsNullOrWhiteSpace(_initialUrl) ? NewTabUrl : _initialUrl;
+        var tab = await CreateTabAsync(startUrl, true);
+        if (!string.IsNullOrWhiteSpace(_initialTitle) && startUrl != NewTabUrl)
+        {
+            tab.Title = _initialTitle;
+            RenderTabs();
+        }
+        if (string.IsNullOrWhiteSpace(_initialUrl))
+        {
+            _ = AutoDetectGoogleProfileOnStartupAsync();
+        }
     }
 
     private ProfileInfo ActiveProfile =>
@@ -141,6 +184,24 @@ public partial class MainWindow : Window
                 _assetsDir,
                 CoreWebView2HostResourceAccessKind.Allow
             );
+        }
+
+        // Inject custom Aether YouTube-style HTML5 video player overlay
+        try
+        {
+            if (_mediaPlayerScript == null)
+            {
+                var scriptPath = Path.Combine(_assetsDir, "media-player.js");
+                _mediaPlayerScript = File.Exists(scriptPath) ? await File.ReadAllTextAsync(scriptPath) : "";
+            }
+            if (!string.IsNullOrWhiteSpace(_mediaPlayerScript))
+            {
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(_mediaPlayerScript);
+            }
+        }
+        catch
+        {
+            // Non-fatal if script injection fails
         }
 
         tab.IsReady = true;
@@ -319,13 +380,25 @@ public partial class MainWindow : Window
 
         core.WebMessageReceived += (_, args) =>
         {
-            if (tab.Url != NewTabUrl) return;
             try
             {
                 var raw = args.TryGetWebMessageAsString();
                 using var doc = JsonDocument.Parse(raw);
                 var type = doc.RootElement.GetProperty("type").GetString();
                 var value = doc.RootElement.TryGetProperty("value", out var v) ? v.GetString() ?? "" : "";
+
+                if (type == "downloadMedia" && !string.IsNullOrWhiteSpace(value))
+                {
+                    if (Uri.TryCreate(value, UriKind.Absolute, out var mediaUri)
+                        && (mediaUri.Scheme == Uri.UriSchemeHttp || mediaUri.Scheme == Uri.UriSchemeHttps))
+                    {
+                        _ = DownloadMediaUrlAsync(mediaUri);
+                    }
+                    return;
+                }
+
+                if (tab.Url != NewTabUrl) return;
+
                 if (type == "ready")
                 {
                     PushNewTabState(tab);
@@ -774,7 +847,113 @@ public partial class MainWindow : Window
             grid.Children.Add(content);
             outer.Child = grid;
 
-            outer.MouseLeftButtonDown += (_, _) => ActivateTab(tab.Id);
+            outer.Tag = tab;
+            outer.ContextMenu = BuildTabContextMenu(tab);
+
+            outer.PreviewMouseLeftButtonDown += (_, ev) =>
+            {
+                if (IsVisualDescendantOf(ev.OriginalSource as DependencyObject, closeBtn))
+                    return;
+
+                ActivateTab(tab.Id);
+                _draggedTab = tab;
+                _draggedTabBorder = outer;
+                _tabDragStartScreen = outer.PointToScreen(ev.GetPosition(outer));
+                _isTabDragging = false;
+                _isTearOffActive = false;
+                _dockTargetWindow = null;
+                outer.CaptureMouse();
+                ev.Handled = true;
+            };
+
+            outer.PreviewMouseMove += (_, ev) =>
+            {
+                if (_draggedTab != tab || _draggedTabBorder != outer) return;
+                if (ev.LeftButton != MouseButtonState.Pressed)
+                {
+                    EndTabDrag(outer, cancelOnly: true);
+                    return;
+                }
+
+                var screenPt = outer.PointToScreen(ev.GetPosition(outer));
+                var dx = screenPt.X - _tabDragStartScreen.X;
+                var dy = screenPt.Y - _tabDragStartScreen.Y;
+
+                if (!_isTabDragging)
+                {
+                    if (Math.Abs(dx) < 6 && Math.Abs(dy) < 6) return;
+                    _isTabDragging = true;
+                    outer.Opacity = 0.88;
+                    outer.BorderBrush = (Brush)Resources["AccentBrush"];
+                }
+
+                var relTitle = PointFromScreen(screenPt);
+                var profileTabCount = _tabs.Count(t => t.ProfileId == _store.ActiveProfileId);
+                var verticalDist = relTitle.Y;
+                var outsideVertically = verticalDist > TitleBar.ActualHeight + 28 || verticalDist < -28;
+
+                if (outsideVertically && profileTabCount > 1)
+                {
+                    _isTearOffActive = true;
+                    _dockTargetWindow = FindDockTargetWindow(screenPt);
+
+                    var dipPt = ScreenToDip(screenPt);
+                    TabDragGhostPopup.HorizontalOffset = dipPt.X + 14;
+                    TabDragGhostPopup.VerticalOffset = dipPt.Y + 12;
+                    if (_dockTargetWindow != null)
+                    {
+                        TabDragGhostBadge.Text = "↙";
+                        TabDragGhostText.Text = $"Připojit do okna: {tab.Title}";
+                    }
+                    else
+                    {
+                        TabDragGhostBadge.Text = "↗";
+                        TabDragGhostText.Text = $"Nové okno: {tab.Title}";
+                    }
+                    TabDragGhostPopup.IsOpen = true;
+                }
+                else
+                {
+                    _isTearOffActive = false;
+                    _dockTargetWindow = null;
+                    TabDragGhostPopup.IsOpen = false;
+                    ReorderDraggedTab(tab, outer, ev.GetPosition(TabsPanel).X);
+                }
+            };
+
+            outer.PreviewMouseLeftButtonUp += (_, ev) =>
+            {
+                if (_draggedTab != tab || _draggedTabBorder != outer) return;
+                var screenPt = outer.PointToScreen(ev.GetPosition(outer));
+                var shouldTearOff = _isTearOffActive;
+                var dockTarget = _dockTargetWindow;
+                EndTabDrag(outer, cancelOnly: false);
+
+                if (shouldTearOff)
+                {
+                    if (dockTarget != null)
+                    {
+                        DockTabToWindow(tab, dockTarget);
+                    }
+                    else
+                    {
+                        TearOffTabToNewWindow(tab, screenPt);
+                    }
+                }
+                else
+                {
+                    RenderTabs();
+                }
+            };
+
+            outer.LostMouseCapture += (_, _) =>
+            {
+                if (_draggedTab == tab && _draggedTabBorder == outer)
+                {
+                    EndTabDrag(outer, cancelOnly: true);
+                }
+            };
+
             outer.MouseDown += (_, ev) =>
             {
                 if (ev.ChangedButton == MouseButton.Middle)
@@ -782,6 +961,279 @@ public partial class MainWindow : Window
             };
 
             TabsPanel.Children.Add(outer);
+        }
+    }
+
+    private ContextMenu BuildTabContextMenu(BrowserTab tab)
+    {
+        var menu = new ContextMenu();
+
+        var miNew = new MenuItem { Header = "Nový panel" };
+        miNew.Click += async (_, _) => await CreateTabAsync(NewTabUrl, true);
+
+        var miDup = new MenuItem { Header = "Duplikovat panel" };
+        miDup.Click += async (_, _) => await CreateTabAsync(tab.Url, true);
+
+        var miMove = new MenuItem
+        {
+            Header = "Přesunout do nového okna",
+            IsEnabled = _tabs.Count(t => t.ProfileId == tab.ProfileId) > 1
+        };
+        miMove.Click += (_, _) =>
+        {
+            TearOffTabToNewWindow(tab, PointToScreen(new Point(220, 56)));
+        };
+
+        var miClose = new MenuItem { Header = "Zavřít panel" };
+        miClose.Click += (_, _) => CloseTab(tab.Id);
+
+        var miCloseOthers = new MenuItem
+        {
+            Header = "Zavřít ostatní panely",
+            IsEnabled = _tabs.Count(t => t.ProfileId == tab.ProfileId) > 1
+        };
+        miCloseOthers.Click += (_, _) =>
+        {
+            foreach (var other in _tabs.Where(t => t.ProfileId == tab.ProfileId && t.Id != tab.Id).ToList())
+                CloseTab(other.Id, true);
+            ActivateTab(tab.Id);
+        };
+
+        menu.Items.Add(miNew);
+        menu.Items.Add(miDup);
+        menu.Items.Add(miMove);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(miClose);
+        menu.Items.Add(miCloseOthers);
+        return menu;
+    }
+
+    private static bool IsVisualDescendantOf(DependencyObject? child, DependencyObject target)
+    {
+        while (child != null)
+        {
+            if (ReferenceEquals(child, target)) return true;
+            child = VisualTreeHelper.GetParent(child);
+        }
+        return false;
+    }
+
+    private Point ScreenToDip(Point screenPt)
+    {
+        var source = PresentationSource.FromVisual(this);
+        if (source?.CompositionTarget != null)
+        {
+            return source.CompositionTarget.TransformFromDevice.Transform(screenPt);
+        }
+        return screenPt;
+    }
+
+    private MainWindow? FindDockTargetWindow(Point screenPt)
+    {
+        var dip = ScreenToDip(screenPt);
+        foreach (var win in OpenWindows.ToList())
+        {
+            if (win == this || !win.IsVisible) continue;
+            var left = win.WindowState == WindowState.Maximized ? SystemParameters.WorkArea.Left : win.Left;
+            var top = win.WindowState == WindowState.Maximized ? SystemParameters.WorkArea.Top : win.Top;
+            var width = win.ActualWidth;
+            if (dip.X >= left && dip.X <= left + width && dip.Y >= top && dip.Y <= top + 72)
+            {
+                return win;
+            }
+        }
+        return null;
+    }
+
+    private void ReorderDraggedTab(BrowserTab dragged, Border draggedEl, double mouseXInPanel)
+    {
+        var currentIndex = TabsPanel.Children.IndexOf(draggedEl);
+        if (currentIndex < 0 || TabsPanel.Children.Count < 2) return;
+
+        int targetIndex = currentIndex;
+        double accX = 0;
+        for (int i = 0; i < TabsPanel.Children.Count; i++)
+        {
+            if (TabsPanel.Children[i] is not FrameworkElement fe) continue;
+            var w = fe.ActualWidth + fe.Margin.Left + fe.Margin.Right;
+            if (mouseXInPanel >= accX && mouseXInPanel <= accX + w)
+            {
+                targetIndex = i;
+                break;
+            }
+            accX += w;
+        }
+        if (mouseXInPanel > accX)
+            targetIndex = TabsPanel.Children.Count - 1;
+
+        if (targetIndex == currentIndex) return;
+
+        // Reorder visual elements in-place so mouse capture stays alive
+        TabsPanel.Children.RemoveAt(currentIndex);
+        TabsPanel.Children.Insert(targetIndex, draggedEl);
+
+        // Mirror exact order inside _tabs for active profile
+        var visible = _tabs.Where(t => t.ProfileId == _store.ActiveProfileId).ToList();
+        var oldTabIdx = visible.IndexOf(dragged);
+        if (oldTabIdx < 0) return;
+        visible.RemoveAt(oldTabIdx);
+        visible.Insert(Math.Clamp(targetIndex, 0, visible.Count), dragged);
+
+        var otherTabs = _tabs.Where(t => t.ProfileId != _store.ActiveProfileId).ToList();
+        _tabs.Clear();
+        _tabs.AddRange(otherTabs);
+        _tabs.AddRange(visible);
+    }
+
+    private void EndTabDrag(Border outer, bool cancelOnly)
+    {
+        TabDragGhostPopup.IsOpen = false;
+        outer.Opacity = 1.0;
+        if (outer.IsMouseCaptured)
+            outer.ReleaseMouseCapture();
+        _draggedTab = null;
+        _draggedTabBorder = null;
+        _isTabDragging = false;
+        _isTearOffActive = false;
+        _dockTargetWindow = null;
+        if (cancelOnly) RenderTabs();
+    }
+
+    private void TearOffTabToNewWindow(BrowserTab tab, Point screenPt)
+    {
+        if (_tabs.Count(t => t.ProfileId == tab.ProfileId) <= 1)
+        {
+            ShowToast("Pro oddělení do nového okna otevři alespoň dva panely");
+            return;
+        }
+
+        var dip = ScreenToDip(screenPt);
+        var win = new MainWindow(tab.ProfileId, tab.Url, tab.Title)
+        {
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = Math.Max(0, dip.X - 190),
+            Top = Math.Max(0, dip.Y - 22),
+            Width = Math.Min(Math.Max(Width, 960), SystemParameters.WorkArea.Width),
+            Height = Math.Min(Math.Max(Height, 620), SystemParameters.WorkArea.Height)
+        };
+        win.Show();
+        win.Activate();
+
+        CloseTab(tab.Id, silent: false);
+    }
+
+    private async void DockTabToWindow(BrowserTab tab, MainWindow targetWindow)
+    {
+        if (_tabs.Count(t => t.ProfileId == tab.ProfileId) <= 1)
+        {
+            await targetWindow.AcceptDroppedTabAsync(tab.ProfileId, tab.Url, tab.Title);
+            targetWindow.Activate();
+            Close();
+            return;
+        }
+        await targetWindow.AcceptDroppedTabAsync(tab.ProfileId, tab.Url, tab.Title);
+        targetWindow.Activate();
+        CloseTab(tab.Id, silent: false);
+    }
+
+    public async Task AcceptDroppedTabAsync(string profileId, string url, string title)
+    {
+        if (_store.ActiveProfileId != profileId && _store.Profiles.Any(p => p.Id == profileId))
+        {
+            _store.ActiveProfileId = profileId;
+            RenderProfileUI();
+        }
+        var newTab = await CreateTabAsync(url, true);
+        if (!string.IsNullOrWhiteSpace(title) && url != NewTabUrl)
+        {
+            newTab.Title = title;
+            RenderTabs();
+        }
+    }
+
+    private async Task DownloadMediaUrlAsync(Uri uri)
+    {
+        var downloadsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        Directory.CreateDirectory(downloadsDir);
+
+        string fileName = "video.mp4";
+        try
+        {
+            var rawName = Uri.UnescapeDataString(Path.GetFileName(uri.LocalPath));
+            if (!string.IsNullOrWhiteSpace(rawName))
+            {
+                fileName = string.Concat(rawName.Split(Path.GetInvalidFileNameChars()));
+            }
+        }
+        catch { }
+
+        if (!Path.HasExtension(fileName)) fileName += ".mp4";
+
+        var savePath = Path.Combine(downloadsDir, fileName);
+        int copyIdx = 1;
+        var baseName = Path.GetFileNameWithoutExtension(fileName);
+        var ext = Path.GetExtension(fileName);
+        while (File.Exists(savePath))
+        {
+            savePath = Path.Combine(downloadsDir, $"{baseName} ({copyIdx++}){ext}");
+        }
+
+        var item = new DownloadItem
+        {
+            FileName = Path.GetFileName(savePath),
+            FilePath = savePath,
+            Url = uri.ToString(),
+            State = "progressing"
+        };
+
+        var cts = new CancellationTokenSource();
+        item.OperationRef = cts;
+        _downloads.Insert(0, item);
+        UpdateDownloadsBadge();
+        if (_drawerMode == "downloads") RenderDrawer();
+        ShowToast($"Stahuji: {item.FileName}");
+
+        try
+        {
+            using var resp = await DownloadHttp.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            resp.EnsureSuccessStatusCode();
+            if (resp.Content.Headers.ContentLength.HasValue)
+                item.TotalBytes = (ulong)Math.Max(0L, resp.Content.Headers.ContentLength.Value);
+
+            await using var srcStream = await resp.Content.ReadAsStreamAsync(cts.Token);
+            await using var dstStream = File.Create(savePath);
+            var buf = new byte[65536];
+            int read;
+            long lastUi = 0;
+            while ((read = await srcStream.ReadAsync(buf, cts.Token)) > 0)
+            {
+                await dstStream.WriteAsync(buf.AsMemory(0, read), cts.Token);
+                item.ReceivedBytes += (ulong)read;
+                var now = Environment.TickCount64;
+                if (now - lastUi > 180)
+                {
+                    lastUi = now;
+                    if (_drawerMode == "downloads") RenderDrawer();
+                }
+            }
+
+            item.State = "completed";
+            item.TotalBytes = item.TotalBytes > 0 ? item.TotalBytes : item.ReceivedBytes;
+            item.OperationRef = null;
+            ShowToast($"Staženo: {item.FileName}");
+        }
+        catch
+        {
+            item.State = "interrupted";
+            item.OperationRef = null;
+            try { if (File.Exists(savePath)) File.Delete(savePath); } catch { }
+            ShowToast("Stahování bylo přerušeno");
+        }
+        finally
+        {
+            cts.Dispose();
+            UpdateDownloadsBadge();
+            if (_drawerMode == "downloads") RenderDrawer();
         }
     }
 
@@ -1483,6 +1935,8 @@ public partial class MainWindow : Window
                 {
                     if (d.OperationRef is CoreWebView2DownloadOperation op && d.State == "progressing")
                         op.Cancel();
+                    else if (d.OperationRef is CancellationTokenSource cts && d.State == "progressing")
+                        cts.Cancel();
                     else
                         _downloads.Remove(d);
                     UpdateDownloadsBadge();
@@ -1937,7 +2391,9 @@ public partial class MainWindow : Window
     {
         var input = (raw ?? "").Trim();
         if (string.IsNullOrEmpty(input) || input == NewTabUrl) return NewTabUrl;
-        if (input.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || input.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        if (input.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || input.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || input.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
             return input;
         if (input.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) || input.StartsWith("127.0.0.1"))
             return "http://" + input;
@@ -2259,6 +2715,50 @@ public partial class MainWindow : Window
     }
 
     private async void MenuNewTab_Click(object sender, RoutedEventArgs e) { ClosePopups(); await CreateTabAsync(NewTabUrl, true); }
+    private void MenuNewWindow_Click(object sender, RoutedEventArgs e)
+    {
+        ClosePopups();
+        var win = new MainWindow(_store.ActiveProfileId, NewTabUrl);
+        win.Show();
+        win.Activate();
+    }
+    private async void MenuOpenLocalVideo_Click(object sender, RoutedEventArgs e)
+    {
+        ClosePopups();
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Vyberte video pro přehrání v Aether přehrávači",
+            Filter = "Videa (*.mp4;*.webm;*.mov;*.m4v;*.mkv;*.ogv)|*.mp4;*.webm;*.mov;*.m4v;*.mkv;*.ogv|Všechny soubory (*.*)|*.*"
+        };
+        if (dlg.ShowDialog(this) == true)
+        {
+            var fileUri = new Uri(dlg.FileName).AbsoluteUri;
+            await CreateTabAsync(fileUri, true);
+        }
+    }
+    private async void MenuTogglePiP_Click(object sender, RoutedEventArgs e)
+    {
+        ClosePopups();
+        var tab = ActiveTab;
+        if (tab?.View?.CoreWebView2 == null) return;
+        const string pipScript = @"(async () => {
+            try {
+                if (document.pictureInPictureElement) {
+                    await document.exitPictureInPicture();
+                    return 'exit';
+                }
+                const vids = Array.from(document.querySelectorAll('video'))
+                    .sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight));
+                const v = vids.find(x => !x.paused) || vids[0];
+                if (!v) return 'none';
+                await v.requestPictureInPicture();
+                return 'ok';
+            } catch { return 'err'; }
+        })();";
+        var res = await tab.View.CoreWebView2.ExecuteScriptAsync(pipScript);
+        if (res != null && res.Contains("none"))
+            ShowToast("Na této stránce nebylo nalezeno žádné video");
+    }
     private void MenuToggleBookmarks_Click(object sender, RoutedEventArgs e)
     {
         ClosePopups();
@@ -2309,7 +2809,7 @@ public partial class MainWindow : Window
         ClosePopups();
         var runtimeVer = CoreWebView2Environment.GetAvailableBrowserVersionString();
         MessageBox.Show(
-            $"Aether Prohlížeč 1.5\n\n" +
+            $"Aether Prohlížeč 1.6\n\n" +
             $"Systémové jádro WebView2 / Chromium: {runtimeVer}\n" +
             $"Aktivní profil: {ActiveProfile.Name}\n" +
             $"Uložená data: {StorageService.RootDir}",
@@ -2326,6 +2826,9 @@ public partial class MainWindow : Window
         var alt = Keyboard.Modifiers.HasFlag(ModifierKeys.Alt);
 
         if (ctrl && !shift && e.Key == Key.T) { e.Handled = true; await CreateTabAsync(NewTabUrl, true); }
+        else if (ctrl && !shift && e.Key == Key.N) { e.Handled = true; MenuNewWindow_Click(sender, e); }
+        else if (ctrl && !shift && e.Key == Key.O) { e.Handled = true; MenuOpenLocalVideo_Click(sender, e); }
+        else if (alt && e.Key == Key.P) { e.Handled = true; MenuTogglePiP_Click(sender, e); }
         else if (ctrl && shift && e.Key == Key.T && _closedTabUrls.Count > 0) { e.Handled = true; await CreateTabAsync(_closedTabUrls.Pop(), true); }
         else if (ctrl && e.Key == Key.W && _activeTabId != null) { e.Handled = true; CloseTab(_activeTabId); }
         else if (ctrl && e.Key == Key.L) { e.Handled = true; OmniboxInput.Focus(); OmniboxInput.SelectAll(); }
@@ -2334,6 +2837,7 @@ public partial class MainWindow : Window
         else if (ctrl && e.Key == Key.H) { e.Handled = true; OpenDrawer("history"); }
         else if (ctrl && e.Key == Key.J) { e.Handled = true; OpenDrawer("downloads"); }
         else if (ctrl && shift && e.Key == Key.B) { e.Handled = true; MenuToggleBookmarks_Click(sender, e); }
+        else if (ctrl && shift && e.Key == Key.M) { e.Handled = true; await SwitchProfileAsync("next"); }
         else if (ctrl && (e.Key == Key.OemPlus || e.Key == Key.Add)) { e.Handled = true; AdjustZoom(0.1); }
         else if (ctrl && (e.Key == Key.OemMinus || e.Key == Key.Subtract)) { e.Handled = true; AdjustZoom(-0.1); }
         else if (ctrl && (e.Key == Key.D0 || e.Key == Key.NumPad0)) { e.Handled = true; AdjustZoom(0, true); }

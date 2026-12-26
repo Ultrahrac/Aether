@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/verze-1.5-00e5ff?style=for-the-badge" alt="Verze 1.5" />
+  <img src="https://img.shields.io/badge/verze-1.6-00e5ff?style=for-the-badge" alt="Verze 1.6" />
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4?style=for-the-badge&logo=windows" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/.NET-10.0%20WPF-512bd4?style=for-the-badge&logo=dotnet" alt=".NET 10 WPF" />
 </p>
@@ -25,6 +25,8 @@
 ## Hlavní funkce
 
 - **Futuristický tmavý design** — bezrámečkové okno, čistá úvodní obrazovka s živými hodinami, jemnou mřížkou a barevnou září.
+- **Vlastní přehrávač videí (styl YouTube)** — přímá videa (`.mp4`, `.webm`, `.mov`, `.mkv`), místní soubory (`Ctrl+O`) i běžné weby dostanou tmavý přehrávač s posuvníkem a náhledem času, nastavením rychlosti (`0.5×`–`2×`), opakováním, přepínačem titulků (`CC`), tlačítkem **Stáhnout** a **Obraz v obraze (PiP)**.
+- **Přetahování karet & více oken** — karty v horní liště lze volně přetahovat a měnit jejich pořadí, nebo kartu vytáhnout ven a otevřít ji v novém okně (případně připojit zpět do jiného okna Aetheru).
 - **Živý Google našeptávač** — při psaní do horního adresního řádku i do vyhledávání na nové kartě se okamžitě nabízejí výsledky z Googlu, záložky a historie. Vyberete je šipkami `↑` / `↓` a potvrdíte `Enterem`.
 - **Menu aplikací Google (9 teček 3×3)** — rychlý přístup k **15 službám** s ostrými barevnými vektorovými ikonami (Vyhledávání, Gmail, YouTube, Disk, Mapy, Gemini, Kalendář, Fotky, Překladač, Dokumenty, Tabulky, Prezentace, Meet, Keep, Zprávy).
 - **Izolované lokální profily & Google účet** — každý profil má vlastní cookies, cache a relaci; po přihlášení se automaticky načte jméno, e-mail i profilová fotka.
@@ -36,7 +38,7 @@
 ## Stažení a instalace
 
 1. Přejděte do sekce **[Releases (vydání)](https://github.com/Ultrahrac/Aether/releases/latest)**.
-2. Stáhněte soubor **`AetherBrowser-Setup-1.5.exe`**.
+2. Stáhněte soubor **`AetherBrowser-Setup-1.6.exe`**.
 3. Spusťte instalátor — **nevyžaduje práva správce** a nainstaluje prohlížeč čistě do vašeho uživatelského profilu (`%LOCALAPPDATA%\Programs\AetherBrowser`).
 4. Po dokončení najdete zástupce na **Ploše** i v nabídce **Start**. Instalátor obsahuje celý .NET runtime, takže nic dalšího nemusíte doinstalovávat *(stačí Windows 10/11 s vestavěným WebView2)*.
 
@@ -65,6 +67,9 @@ V prohlížeči Aether si snadno upravíte vzhled i chování podle sebe:
 | Zkratka | Akce |
 | :--- | :--- |
 | `Ctrl+T` | Otevřít nový panel |
+| `Ctrl+N` | Otevřít nové okno |
+| `Ctrl+O` | Otevřít místní video v Aether přehrávači |
+| `Alt+P` | Obraz v obraze (PiP) na jakémkoli videu |
 | `Ctrl+Shift+T` | Znovu otevřít poslední zavřený panel |
 | `Ctrl+W` | Zavřít aktuální panel |
 | `Ctrl+L` | Zaměřit adresní řádek (vyhledávání) |

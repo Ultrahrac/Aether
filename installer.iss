@@ -1,6 +1,6 @@
 ; Aether Prohlizec — Inno Setup Script (Czech UI, per-user, no admin required)
 #define MyAppName "Aether Prohlížeč"
-#define MyAppVersion "1.5"
+#define MyAppVersion "1.6"
 #define MyAppPublisher "Aether"
 #define MyAppExeName "AetherBrowser.exe"
 
@@ -14,7 +14,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=t:\app-prohlizec\dist
-OutputBaseFilename=AetherBrowser-Setup-1.5
+OutputBaseFilename=AetherBrowser-Setup-1.6
 SetupIconFile=t:\app-prohlizec\AetherBrowser\assets\aether.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2/max
